@@ -2,6 +2,12 @@ import { MODULE_BY_KEY } from '@/data/modules'
 import { allRows, listRows, resetRows, saveRows } from '@/data/local-store'
 import type { ActionResult, EntryRow, ModuleMeta, OverviewResult, PageResult } from '@/data/types'
 import { domainFor } from '@/domain'
+import {
+  guardReadingConfirm,
+  groupReadingCases,
+  isSupplementDonePack,
+  reconcileReadingRows,
+} from '@/domain/supplement'
 
 // 会写进数据的「往回走」动作：命中就把这条记录标成异常态，看板上能一眼看出来。
 const NEGATIVE_ACTIONS = ['撤回', '撤销', '作废', '拒绝', '驳回', '停用', '忽略', '下线', '回滚']
@@ -59,6 +65,20 @@ export function runAction(key: string, id: number, action: string): ActionResult
   if (index < 0) {
     return { ok: false, message: `没有找到编号为 ${id} 的${meta.entity}` }
   }
+  // 补订状态流转守卫：历史读数版次不得经普通确认回到现行；
+  // 已办完补订交付的原交付单不得再被普通动作回退状态。
+  if (key === 'tsreading' && action === '确认记录') {
+    const gate = guardReadingConfirm(rows, id)
+    if (!gate.ok) {
+      return { ok: false, message: gate.message ?? '历史版次不能恢复现行资格' }
+    }
+  }
+  if (key === 'datapack' && isSupplementDonePack(rows[index])) {
+    return {
+      ok: false,
+      message: '该交付单的补订交付已办完，已办交付状态不能回退；请从原单「确认记录」重开核对，重复确认同一补订只生效一次。',
+    }
+  }
   const hold = meta.hold
   if (hold && action === hold.action) {
     const link = rows[index][hold.match_field]
@@ -75,7 +95,16 @@ export function runAction(key: string, id: number, action: string): ActionResult
   }
   const next = [...rows]
   next[index] = updated
-  saveRows(key, next)
+  // 全站仪读数确认新版时，同登记号的旧已确认版次自动转为历史，现行资格由新版接替。
+  let toSave = next
+  if (key === 'tsreading' && action === '确认记录') {
+    const groups = groupReadingCases(next)
+    const group = [...groups.values()].find((item) => item.versions.some((v) => Number(v.row.id) === Number(updated.id)))
+    if (group && group.current && Number(group.current.row.id) === Number(updated.id) && group.original) {
+      toSave = reconcileReadingRows(next, group.baseNo, group.current, group.original)
+    }
+  }
+  saveRows(key, toSave)
   return { ok: true, message: `${meta.entity}已${action}，当前状态「${target}」` }
 }
 

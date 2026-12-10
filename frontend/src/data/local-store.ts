@@ -42,6 +42,11 @@ export function listRows(key: string): EntryRow[] {
 
 export function saveRows(key: string, rows: EntryRow[]): void {
   const next = { ...allRows(), [key]: rows }
+  saveStore(next)
+}
+
+/** 一次性落盘整个台账（补订办理会同时改读数版次与数据交付台账）。 */
+export function saveStore(next: Record<string, EntryRow[]>): void {
   cache = next
   if (typeof window !== 'undefined' && window.localStorage) {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
